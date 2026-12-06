@@ -325,21 +325,27 @@ input:focus, select:focus { outline: 2px solid var(--brand); outline-offset: -1p
 }
 
 /* ---- chi phí đi lại ---- */
-.ride { display: flex; flex-direction: column; }
-.ride-acts { display: flex; gap: 18px; padding: 0 14px; }
-.ride-acts .link { min-height: 36px; font-size: 13px; }
-.no {
-	flex: 0 0 28px;
-	height: 28px;
-	border-radius: 50%;
-	background: var(--brand-soft);
-	color: var(--brand);
-	font-size: 13px;
-	font-weight: 700;
-	display: inline-flex;
+.lines { flex-direction: column; align-items: stretch; gap: 0; padding: 0 4px; }
+.line {
+	display: flex;
 	align-items: center;
-	justify-content: center;
+	gap: 10px;
+	min-height: 44px;
+	padding: 0 10px;
+	border: 0;
+	border-bottom: 1px solid var(--line);
+	background: none;
+	text-align: left;
+	font-size: 15px;
+	cursor: pointer;
 }
+.line:last-child { border-bottom: 0; }
+.line:active { background: var(--brand-soft); }
+.line .t { flex: 0 0 40px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.line .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line .amt { flex: 0 0 auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+.line .amt.warn { color: var(--neg); }
+.page > .day { margin-top: 6px; }
 small.warn { color: var(--neg) !important; }
 .grid2, .grid3 { display: grid; gap: 10px; }
 .grid2 { grid-template-columns: 1fr 1fr; }

@@ -1,5 +1,5 @@
 import {
-	addDays, autoPurpose, bulkRides, currencyDecimals, duplicateDraft, durationMinutes, lastSameRoute, parseAmount,
+	addDays, autoPurpose, bulkRides, currencyDecimals, lastSameRoute, parseAmount,
 	returnDraft, returnTemplate, rideFromTemplate, roundTo, sortedRides, suggestedPrices, totals, usdOf, usedValues,
 	validateRide, validateTemplate,
 } from './rides.js';
@@ -63,12 +63,6 @@ function dateLabel(iso) {
 	return `${wd}, ${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
 }
 const shortDate = (iso) => iso.split('-').slice(1).reverse().join('/');
-
-function durationText(r) {
-	const m = durationMinutes(r.start, r.finish);
-	if (m == null) return '';
-	return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` : `${m} phút`;
-}
 
 // ---------- điều hướng ----------
 
@@ -218,39 +212,25 @@ function saveTrip(id) {
 
 // ---------- màn hình: một chuyến công tác ----------
 
-function rideAmountText(r) {
-	const usd = usdOf(r);
-	if (r.currency === 'USD') return { main: money(r.amount, 'USD'), sub: '' };
-	return { main: money(r.amount, r.currency), sub: usd != null ? `${num(usd)} USD` : 'chưa có USD' };
-}
-
 function renderTrip(trip) {
 	draft = null;
 	draftKey = '';
 	const rides = sortedRides(trip);
-	let html = '';
-	let day = '';
-	rides.forEach((r, i) => {
-		if (r.date !== day) {
-			day = r.date;
-			html += `<div class="day"><span>${dateLabel(day)}</span></div>`;
-		}
-		const a = rideAmountText(r);
-		const time = r.start || r.finish ? `${r.start || '?'}–${r.finish || '?'}` : '';
-		const meta = [r.means, time, durationText(r), r.km != null ? `${num(r.km, 1)} km` : ''].filter(Boolean).join(' · ');
-		html += `<div class="ride">
-			<button class="card item" data-go="#/trip/${trip.id}/r/${r.id}">
-				<span class="no">${i + 1}</span>
-				<span class="grow"><b>${esc(r.from)} → ${esc(r.to)}</b><small>${esc(meta)}</small>
-					<small class="note">${esc(r.purpose)}</small></span>
-				<span class="right"><b>${a.main}</b><small class="${a.sub === 'chưa có USD' ? 'warn' : ''}">${a.sub}</small></span>
-			</button>
-			<div class="ride-acts">
-				<button class="link" data-act="return" data-id="${r.id}">⇄ Chiều về</button>
-				<button class="link" data-act="dup" data-id="${r.id}">⧉ Nhân bản sang hôm sau</button>
-			</div>
-		</div>`;
+	// Gọn: mỗi ngày một khối, mỗi chuyến một dòng (giờ đi · tuyến · số tiền). Chạm vào dòng để xem / sửa chi tiết.
+	const days = new Map();
+	rides.forEach((r) => {
+		if (!days.has(r.date)) days.set(r.date, []);
+		days.get(r.date).push(r);
 	});
+	const html = [...days].map(([day, list]) => `<div class="day"><span>${dateLabel(day)}</span></div>
+		<div class="card lines">${list.map((r) => {
+		const noUsd = r.currency !== 'USD' && r.usd == null;
+		return `<button class="line" data-go="#/trip/${trip.id}/r/${r.id}">
+				<span class="t">${r.start || '--:--'}</span>
+				<span class="grow">${esc(r.from)} → ${esc(r.to)}</span>
+				<span class="amt${noUsd ? ' warn' : ''}"${noUsd ? ' title="Chưa có USD"' : ''}>${money(r.amount, r.currency)}</span>
+			</button>`;
+	}).join('')}</div>`).join('');
 	const t = totals(trip);
 	const missing = trip.rides.filter((r) => usdOf(r) == null).length;
 	app.innerHTML = `
@@ -705,14 +685,6 @@ app.addEventListener('click', async (ev) => {
 			replace('#/');
 		}
 		break;
-	case 'return':
-	case 'dup': {
-		const r = trip.rides.find((x) => x.id === el.dataset.id);
-		pendingDraft = act === 'return' ? returnDraft(r) : duplicateDraft(r);
-		draftKey = '';
-		go(`#/trip/${trip.id}/r/new`);
-		break;
-	}
 	case 'swap':
 		[draft.from, draft.to] = [draft.to, draft.from];
 		setField('from', draft.from);
