@@ -1,0 +1,10 @@
+{
+	"name": "traffic-expense",
+	"private": true,
+	"type": "module",
+	"description": "PWA ghi chi phí đi lại công tác, xuất Excel, không cần thư viện.",
+	"scripts": {
+		"test": "node --test tests/",
+		"icons": "node tools/make-icons.mjs"
+	}
+}
