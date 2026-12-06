@@ -6,6 +6,10 @@ No. | Date | Means | From | To | Time (Start, Finish) | Distance | Expense (VNĐ
 - Mỗi chuyến công tác: tên dự án, họ tên, phòng, các loại tiền trả (mỗi loại một cột; USD luôn có, nhập tay từng dòng).
 - Nhập nhanh: **Chiều về** (đảo From/To, cùng ngày), **Nhân bản sang hôm sau**, gợi ý địa điểm / phương tiện đã dùng,
   "Lần trước" cùng tuyến (km, tiền), mục đích tự sinh "Go from hotel to site" (sửa tay thì thôi tự sinh).
+- **Tuyến mẫu** (mỗi chuyến công tác): From/To, giờ đi 7:00 ± 10 phút, giờ đến 8:00 ± 10 phút, km 10 ± 2, giá/km (tiền nội địa
+  và USD; tiền = km × giá, làm tròn như hóa đơn). Dùng mẫu để: **⚡ Hôm nay** (tạo các chuyến theo mẫu cho hôm nay),
+  **Tạo nhiều ngày** (khoảng ngày, bỏ ngày nghỉ, ngày đã có chuyến cùng tuyến thì bỏ qua), hoặc nút mẫu trong form thêm chuyến.
+  Khi tạo mẫu, app gợi ý giá/km từ các chuyến đã nhập cùng tuyến.
 - Không cần mạng sau lần mở đầu tiên. Dữ liệu chỉ nằm trong trình duyệt (localStorage); dùng "Sao lưu" để giữ an toàn.
 
 Không có thư viện ngoài, không có bước build: chỉ là các file tĩnh.

@@ -168,3 +168,90 @@ export function durationMinutes(start, finish) {
 	if (d < 0) d += 1440;
 	return d;
 }
+
+// ---------- tuyến mẫu (random giờ, km, tiền) ----------
+
+const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const toTime = (m) => {
+	const x = ((Math.round(m) % 1440) + 1440) % 1440;
+	return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`;
+};
+/** Số nguyên ngẫu nhiên trong [a, b]. */
+const randInt = (a, b, rand) => a + Math.floor(rand() * (b - a + 1));
+
+/** Làm tròn tiền giống hóa đơn taxi: VNĐ tới nghìn, các loại khác tới số nguyên. */
+export function roundFare(x, currency) {
+	return currency === 'VND' ? Math.round(x / 1000) * 1000 : Math.round(x);
+}
+
+/** Trả về lỗi (tiếng Việt) hoặc null nếu tuyến mẫu hợp lệ. */
+export function validateTemplate(t) {
+	if (!t.from?.trim() || !t.to?.trim()) return 'Nhập điểm đi và điểm đến.';
+	if (!t.means?.trim()) return 'Nhập phương tiện.';
+	if (!t.start || !t.finish) return 'Nhập giờ đi và giờ đến.';
+	if (!(t.startPlus >= 0) || !(t.finishPlus >= 0)) return 'Số phút ± không hợp lệ.';
+	if (!(t.km > 0) || !(t.kmPlus >= 0) || t.kmPlus >= t.km) return 'Quãng đường không hợp lệ (± phải nhỏ hơn số km).';
+	if (!(t.pricePerKm > 0)) return 'Nhập giá mỗi km.';
+	if (t.currency !== 'USD' && t.usdPerKm != null && !(t.usdPerKm >= 0)) return 'Giá USD mỗi km không hợp lệ.';
+	return null;
+}
+
+/**
+ * Tạo một chuyến đi từ tuyến mẫu: giờ đi = start ± startPlus phút, giờ đến = finish ± finishPlus phút (luôn sau giờ đi
+ * ít nhất 5 phút), km = km ± kmPlus (1 số lẻ), tiền = km × giá/km. rand cho phép test cố định kết quả.
+ */
+export function rideFromTemplate(t, date, rand = Math.random) {
+	const s = toMin(t.start) + randInt(-t.startPlus, t.startPlus, rand);
+	let f = toMin(t.finish) + randInt(-t.finishPlus, t.finishPlus, rand);
+	if (toMin(t.finish) < toMin(t.start)) f += 1440; // đến sau nửa đêm
+	if (f < s + 5) f = s + 5;
+	const km = roundTo(t.km - t.kmPlus + rand() * 2 * t.kmPlus, 1);
+	return {
+		date, means: t.means, from: t.from, to: t.to, start: toTime(s), finish: toTime(f), km,
+		currency: t.currency, amount: Math.max(1, roundFare(km * t.pricePerKm, t.currency)),
+		usd: t.currency === 'USD' || t.usdPerKm == null ? null : Math.round(km * t.usdPerKm),
+		purpose: t.purpose?.trim() || autoPurpose(t.from, t.to), purposeAuto: !t.purpose?.trim(), fromTemplate: t.id,
+	};
+}
+
+const sameRoute = (a, b) => a.from.trim().toLowerCase() === b.from.trim().toLowerCase()
+	&& a.to.trim().toLowerCase() === b.to.trim().toLowerCase();
+
+/**
+ * Chuyến đi tạo hàng loạt cho các ngày từ dateFrom tới dateTo, mỗi ngày một chuyến cho mỗi tuyến mẫu.
+ * skipDays: các thứ bỏ qua (0 = Chủ nhật ... 6 = thứ Bảy). Ngày đã có chuyến cùng tuyến thì không tạo thêm.
+ */
+export function bulkRides(trip, templates, dateFrom, dateTo, skipDays = [], rand = Math.random) {
+	const out = [];
+	if (!dateFrom || !dateTo || dateFrom > dateTo) return out;
+	for (let d = dateFrom, n = 0; d <= dateTo && n < 400; d = addDays(d, 1), n++) {
+		const [y, m, day] = d.split('-').map(Number);
+		if (skipDays.includes(new Date(Date.UTC(y, m - 1, day)).getUTCDay())) continue;
+		for (const t of [...templates].sort((a, b) => toMin(a.start) - toMin(b.start))) {
+			if (trip.rides.some((r) => r.date === d && sameRoute(r, t))) continue;
+			out.push(rideFromTemplate(t, d, rand));
+		}
+	}
+	return out;
+}
+
+/** Mẫu chiều về: đảo From/To, giữ km và giá; giờ để người dùng nhập. */
+export function returnTemplate(t) {
+	return { ...t, id: undefined, from: t.to, to: t.from, start: '', finish: '', purpose: '' };
+}
+
+/** Giá mỗi km trung bình từ các chuyến đã nhập cùng tuyến (cùng loại tiền), để gợi ý khi tạo mẫu. */
+export function suggestedPrices(trips, from, to, currency) {
+	const rides = trips.flatMap((x) => x.rides)
+		.filter((r) => r.km > 0 && r.currency === currency && r.from && r.to && sameRoute(r, { from, to }));
+	if (!rides.length) return null;
+	const km = rides.reduce((a, r) => a + r.km, 0);
+	const withUsd = rides.filter((r) => r.usd != null);
+	const kmUsd = withUsd.reduce((a, r) => a + r.km, 0);
+	return {
+		count: rides.length,
+		km: roundTo(km / rides.length, 1),
+		pricePerKm: roundTo(rides.reduce((a, r) => a + r.amount, 0) / km, currency === 'VND' ? 0 : 2),
+		usdPerKm: kmUsd ? roundTo(withUsd.reduce((a, r) => a + r.usd, 0) / kmUsd, 3) : null,
+	};
+}

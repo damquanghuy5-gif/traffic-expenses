@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import {
 	addDays, autoPurpose, duplicateDraft, durationMinutes, lastSameRoute, localCurrencies, parseAmount, returnDraft,
-	sortedRides, totals, usedValues, validateRide,
+	sortedRides, totals, usedValues, validateRide, rideFromTemplate, bulkRides, validateTemplate, returnTemplate,
+	suggestedPrices, roundFare,
 } from '../rides.js';
 import { trafficWorkbook, workbookName } from '../xlsx.js';
 
@@ -107,4 +108,54 @@ test('workbook has the sample layout', () => {
 	}
 	assert.equal(workbookName(sample()), 'Traffic expenses_L244A122_Amiral Cogen_Đàm Quang Huy.xlsx');
 	if (process.env.XLSX_OUT) writeFileSync(process.env.XLSX_OUT, bytes);
+});
+
+const tpl = (o) => ({
+	id: 'k1', from: 'Hotel', to: 'Site', means: 'Taxi', start: '07:00', startPlus: 10, finish: '08:00', finishPlus: 10,
+	km: 10, kmPlus: 2, currency: 'SAR', pricePerKm: 2.35, usdPerKm: 0.65, purpose: '', ...o,
+});
+
+test('template rides stay inside the ranges', () => {
+	for (let i = 0; i < 300; i++) {
+		const r = rideFromTemplate(tpl(), '2026-10-03');
+		assert.ok(r.start >= '06:50' && r.start <= '07:10', r.start);
+		assert.ok(r.finish >= '07:50' && r.finish <= '08:10', r.finish);
+		assert.ok(r.km >= 8 && r.km <= 12, String(r.km));
+		assert.equal(r.amount, Math.round(r.km * 2.35));
+		assert.equal(r.usd, Math.round(r.km * 0.65));
+		assert.equal(r.purpose, 'Go from hotel to site');
+		assert.equal(validateRide(r), null);
+	}
+	const lo = rideFromTemplate(tpl(), '2026-10-03', () => 0);
+	assert.deepEqual([lo.start, lo.finish, lo.km], ['06:50', '07:50', 8]);
+	const vnd = rideFromTemplate(tpl({ currency: 'VND', pricePerKm: 9300 }), '2026-10-03', () => 0.5);
+	assert.equal(vnd.amount % 1000, 0);
+});
+
+test('finish is kept after start', () => {
+	const r = rideFromTemplate(tpl({ start: '07:00', startPlus: 30, finish: '07:10', finishPlus: 0 }), '2026-10-03', () => 0.999);
+	assert.ok(durationMinutes(r.start, r.finish) >= 5);
+});
+
+test('bulk creation skips rest days and existing rides', () => {
+	const t = sample();
+	t.rides = [ride({ date: '2026-10-05', from: 'hotel', to: 'site', amount: 70 })];
+	const back = tpl({ id: 'k2', from: 'Site', to: 'Hotel', start: '17:00', finish: '18:00' });
+	// 01/10/2026 là thứ Năm; bỏ thứ Sáu (5)
+	const out = bulkRides(t, [back, tpl()], '2026-10-01', '2026-10-05', [5]);
+	assert.equal(out.length, 7); // 4 ngày × 2 tuyến - 1 đã có
+	assert.ok(!out.some((r) => r.date === '2026-10-02'));
+	assert.deepEqual(out.slice(0, 2).map((r) => r.from), ['Hotel', 'Site']); // sáng trước, chiều sau
+	assert.deepEqual(bulkRides(t, [tpl()], '2026-10-05', '2026-10-01'), []);
+});
+
+test('template helpers', () => {
+	assert.equal(validateTemplate(tpl()), null);
+	assert.ok(validateTemplate(tpl({ kmPlus: 10 })));
+	const r = returnTemplate(tpl());
+	assert.deepEqual([r.from, r.to, r.start, r.km], ['Site', 'Hotel', '', 10]);
+	const s = suggestedPrices([sample()], 'hotel', 'site', 'SAR');
+	assert.equal(s.count, 1);
+	assert.equal(s.pricePerKm, 2.34);
+	assert.equal(roundFare(297400, 'VND'), 297000);
 });

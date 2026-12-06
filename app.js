@@ -1,6 +1,7 @@
 import {
-	autoPurpose, currencyDecimals, duplicateDraft, durationMinutes, lastSameRoute, localCurrencies, parseAmount, returnDraft,
-	roundTo, sortedRides, totals, usdOf, usedValues, validateRide,
+	addDays, autoPurpose, bulkRides, currencyDecimals, duplicateDraft, durationMinutes, lastSameRoute, parseAmount,
+	returnDraft, returnTemplate, rideFromTemplate, roundTo, sortedRides, suggestedPrices, totals, usdOf, usedValues,
+	validateRide, validateTemplate,
 } from './rides.js';
 import { trafficWorkbook, workbookName } from './xlsx.js';
 
@@ -107,6 +108,8 @@ function renderRoute() {
 		const trip = findTrip(p[1]);
 		if (p[2] === 'edit') return renderTripForm(trip);
 		if (p[2] === 'r') return renderRideForm(trip, p[3] === 'new' ? null : p[3]);
+		if (p[2] === 'k') return renderTemplateForm(trip, p[3] === 'new' ? null : p[3]);
+		if (p[2] === 'bulk') return renderBulk(trip);
 		return renderTrip(trip);
 	}
 	return renderHome();
@@ -255,6 +258,7 @@ function renderTrip(trip) {
 		<div class="summary"><b>${num(t.usd)} USD</b><span>${esc(trip.person)} · ${trip.rides.length} chuyến · ${num(t.km, 1)} km
 			${Object.keys(t.byCurrency).length ? `<br>${esc(Object.entries(t.byCurrency).map(([c, v]) => money(v, c)).join(' · '))}` : ''}</span></div>
 		<section class="page">
+			${templateBlock(trip)}
 			${html || '<p class="empty">Chưa có chuyến đi nào.<br>Bấm “+ Thêm chuyến đi” để ghi lần đi taxi đầu tiên.</p>'}
 			${trip.rides.length ? `<div class="export">
 				${missing ? `<p class="hint warn">${missing} chuyến chưa nhập số USD (ô USD sẽ để trống).</p>` : ''}
@@ -263,6 +267,204 @@ function renderTrip(trip) {
 			</div>` : ''}
 		</section>
 		<button class="fab" data-go="#/trip/${trip.id}/r/new">+ Thêm chuyến đi</button>`;
+}
+
+const templatesOf = (trip) => trip.templates ?? [];
+const tplName = (t) => `${t.from} → ${t.to}`;
+
+function templateBlock(trip) {
+	const list = templatesOf(trip);
+	const chips = list.map((t) => `<button class="pill" data-go="#/trip/${trip.id}/k/${t.id}">${esc(tplName(t))}
+		<small>${t.start}–${t.finish}</small></button>`).join('');
+	return `<div class="card tpl-block">
+		<div class="row between"><b>Tuyến mẫu</b><button class="link" data-go="#/trip/${trip.id}/k/new">+ Thêm mẫu</button></div>
+		${list.length ? `<div class="pills">${chips}</div>
+			<div class="row">
+				<button class="btn primary grow" data-act="today">⚡ Hôm nay</button>
+				<button class="btn grow" data-go="#/trip/${trip.id}/bulk">Tạo nhiều ngày…</button>
+			</div>`
+		: '<p class="hint">Tạo mẫu cho tuyến đi lặp lại (VD: Hotel → Site, đi 7:00 ± 10 phút, 10 ± 2 km) để tạo chuyến đi tự động.</p>'}
+	</div>`;
+}
+
+/** Thêm các chuyến đi mới vào chuyến công tác và lưu. */
+function addRides(trip, list) {
+	const now = Date.now();
+	list.forEach((r, i) => trip.rides.push({ id: newId(), createdAt: now + i, ...r }));
+	saveDb();
+}
+
+// ---------- màn hình: tuyến mẫu ----------
+
+function tplToDraft(t, trip) {
+	const cur = t.currency || trip.currencies[0] || 'USD';
+	return {
+		from: t.from ?? '', to: t.to ?? '', means: t.means ?? 'Taxi', start: t.start ?? '', finish: t.finish ?? '',
+		startPlus: String(t.startPlus ?? 10), finishPlus: String(t.finishPlus ?? 10),
+		kmText: inputNum(t.km, 1), kmPlusText: inputNum(t.kmPlus ?? 2, 1), currency: cur,
+		priceText: inputNum(t.pricePerKm, cur === 'VND' ? 0 : 2), usdPriceText: inputNum(t.usdPerKm, 3), purpose: t.purpose ?? '',
+	};
+}
+
+function renderTemplateForm(trip, tplId) {
+	const tpl = tplId ? templatesOf(trip).find((t) => t.id === tplId) : null;
+	if (tplId && !tpl) return replace(`#/trip/${trip.id}`);
+	const key = `tpl:${trip.id}:${tplId ?? 'new'}`;
+	if (draftKey !== key || !draft) {
+		draftKey = key;
+		draft = tplToDraft(tpl ?? pendingDraft ?? {}, trip);
+		pendingDraft = null;
+	}
+	const used = usedValues(db.trips);
+	const curs = [...new Set([...trip.currencies, draft.currency, 'USD'])];
+	const curOpts = curs.map((c) => `<option value="${c}"${c === draft.currency ? ' selected' : ''}>${curLabel(c)}</option>`).join('');
+	const pm = (field, value, unit) => `<span class="pm">±<input type="text" inputmode="decimal" data-field="${field}" value="${esc(value)}">${unit}</span>`;
+	app.innerHTML = `
+		${bar(tpl ? 'Sửa tuyến mẫu' : 'Tuyến mẫu mới', `#/trip/${trip.id}`)}
+		<section class="page form">
+			${datalists(used)}
+			<div class="route">
+				<label class="field">Từ (From)<input type="text" list="dl-places" data-field="from" value="${esc(draft.from)}" autocomplete="off" placeholder="Hotel"></label>
+				<button class="icon-btn swap" data-act="swap" type="button" aria-label="Đảo chiều">⇄</button>
+				<label class="field">Đến (To)<input type="text" list="dl-places" data-field="to" value="${esc(draft.to)}" autocomplete="off" placeholder="Site"></label>
+			</div>
+			<label class="field">Phương tiện<input type="text" list="dl-means" data-field="means" value="${esc(draft.means)}" autocomplete="off"></label>
+			<div class="field">Giờ đi<div class="row nowrap"><input type="time" data-field="start" value="${draft.start}">${pm('startPlus', draft.startPlus, 'phút')}</div></div>
+			<div class="field">Giờ đến<div class="row nowrap"><input type="time" data-field="finish" value="${draft.finish}">${pm('finishPlus', draft.finishPlus, 'phút')}</div></div>
+			<div class="field">Quãng đường<div class="row nowrap"><input type="text" inputmode="decimal" data-field="kmText" value="${esc(draft.kmText)}" placeholder="10">km ${pm('kmPlusText', draft.kmPlusText, 'km')}</div></div>
+			<div class="field">Giá mỗi km
+				<div class="row nowrap"><input type="text" inputmode="decimal" data-field="priceText" value="${esc(draft.priceText)}" placeholder="2,35">
+					<select data-field="currency">${curOpts}</select><span class="unit">/km</span></div>
+				<div class="row nowrap" id="usd-field" ${draft.currency === 'USD' ? 'hidden' : ''}><input type="text" inputmode="decimal" data-field="usdPriceText" value="${esc(draft.usdPriceText)}" placeholder="0,65">
+					<span class="unit">USD/km</span></div>
+				<p class="hint" id="price-hint"></p>
+			</div>
+			<label class="field">Mục đích (để trống = tự sinh)
+				<input type="text" data-field="purpose" value="${esc(draft.purpose)}" placeholder="${esc(autoPurpose(draft.from || 'Hotel', draft.to || 'Site'))}"></label>
+			<p class="hint" id="tpl-preview"></p>
+			<p class="error" id="err"></p>
+			<button class="btn primary big" data-act="save-tpl">Lưu mẫu</button>
+			${!tpl ? '<button class="btn" data-act="save-tpl-return">Lưu và tạo mẫu chiều về</button>' : ''}
+			${tpl ? '<button class="btn danger" data-act="del-tpl">Xóa mẫu này</button>' : ''}
+		</section>`;
+	updateTemplateHints(trip);
+	if (!tpl && !draft.from) app.querySelector('[data-field="from"]').focus();
+}
+
+function readTemplate() {
+	const opt = (text, d) => (String(text ?? '').trim() === '' ? null : parseAmount(text, d));
+	return {
+		from: draft.from.trim(), to: draft.to.trim(), means: draft.means.trim(), start: draft.start, finish: draft.finish,
+		startPlus: opt(draft.startPlus, 0) ?? 0, finishPlus: opt(draft.finishPlus, 0) ?? 0,
+		km: opt(draft.kmText, 1), kmPlus: opt(draft.kmPlusText, 1) ?? 0, currency: draft.currency,
+		pricePerKm: opt(draft.priceText, draft.currency === 'VND' ? 0 : 2),
+		usdPerKm: draft.currency === 'USD' ? null : opt(draft.usdPriceText, 3), purpose: draft.purpose.trim(),
+	};
+}
+
+/** Gợi ý giá/km từ chuyến đã nhập cùng tuyến và ví dụ một chuyến tạo từ mẫu. */
+function updateTemplateHints(trip) {
+	const hint = document.getElementById('price-hint');
+	const prev = document.getElementById('tpl-preview');
+	if (!hint || !prev) return;
+	const s = suggestedPrices(db.trips, draft.from, draft.to, draft.currency);
+	hint.innerHTML = s
+		? `Từ ${s.count} chuyến đã nhập: ~${num(s.km, 1)} km, ${num(s.pricePerKm, 2)} ${curLabel(draft.currency)}/km${s.usdPerKm != null ? `, ${num(s.usdPerKm, 3)} USD/km` : ''}
+			<button class="link" data-act="use-suggest" type="button">Dùng số này</button>`
+		: '';
+	const t = readTemplate();
+	if (validateTemplate(t)) {
+		prev.textContent = '';
+		return;
+	}
+	const lo = rideFromTemplate(t, todayIso(), () => 0);
+	const hi = rideFromTemplate(t, todayIso(), () => 0.9999);
+	const usd = lo.usd != null ? `, ${num(lo.usd)}–${num(hi.usd)} USD` : '';
+	prev.textContent = `Mỗi chuyến: đi ${lo.start}–${hi.start}, đến ${lo.finish}–${hi.finish}, ${num(lo.km, 1)}–${num(hi.km, 1)} km, `
+		+ `${num(lo.amount, 0)}–${num(hi.amount, 0)} ${curLabel(t.currency)}${usd}.`;
+}
+
+function saveTemplate(trip, tplId, thenReturn) {
+	const data = readTemplate();
+	const problem = validateTemplate(data);
+	if (problem) {
+		document.getElementById('err').textContent = problem;
+		return;
+	}
+	trip.templates ??= [];
+	let tpl = trip.templates.find((t) => t.id === tplId);
+	if (tpl) Object.assign(tpl, data);
+	else {
+		tpl = { id: newId(), ...data };
+		trip.templates.push(tpl);
+	}
+	if (!trip.currencies.includes(data.currency) && data.currency !== 'USD') trip.currencies.push(data.currency);
+	saveDb();
+	draft = null;
+	draftKey = '';
+	if (thenReturn) {
+		pendingDraft = returnTemplate(tpl);
+		toast('Đã lưu. Nhập giờ cho chiều về.');
+		render();
+		app.querySelector('[data-field="start"]')?.focus();
+		return;
+	}
+	toast('Đã lưu mẫu.');
+	back(`#/trip/${trip.id}`);
+}
+
+// ---------- màn hình: tạo nhiều ngày ----------
+
+const WEEKDAYS = [[1, 'T2'], [2, 'T3'], [3, 'T4'], [4, 'T5'], [5, 'T6'], [6, 'T7'], [0, 'CN']];
+
+function renderBulk(trip) {
+	const key = `bulk:${trip.id}`;
+	if (draftKey !== key || !draft) {
+		draftKey = key;
+		const last = sortedRides(trip).at(-1)?.date;
+		const from = last ? addDays(last, 1) : todayIso();
+		draft = { from, to: addDays(from, 6), skip: [...(trip.skipDays ?? [])], tpls: templatesOf(trip).map((t) => t.id) };
+	}
+	const tplChips = templatesOf(trip).map((t) => `<label class="chip"><input type="checkbox" data-field="bt" value="${t.id}"
+		${draft.tpls.includes(t.id) ? 'checked' : ''}><span>${esc(tplName(t))} · ${t.start}</span></label>`).join('');
+	const dayChips = WEEKDAYS.map(([d, n]) => `<label class="chip"><input type="checkbox" data-field="skip" value="${d}"
+		${draft.skip.includes(d) ? 'checked' : ''}><span>${n}</span></label>`).join('');
+	app.innerHTML = `
+		${bar('Tạo nhiều ngày', `#/trip/${trip.id}`)}
+		<section class="page form">
+			<div class="grid2">
+				<label class="field">Từ ngày<input type="date" data-field="from" value="${draft.from}"></label>
+				<label class="field">Đến ngày<input type="date" data-field="to" value="${draft.to}"></label>
+			</div>
+			<div class="field">Tuyến mẫu<div class="chips">${tplChips}</div></div>
+			<div class="field">Bỏ qua các ngày nghỉ<div class="chips">${dayChips}</div></div>
+			<p class="hint" id="bulk-count"></p>
+			<button class="btn primary big" data-act="bulk-create">Tạo</button>
+		</section>`;
+	updateBulkCount(trip);
+}
+
+function bulkList(trip) {
+	const tpls = templatesOf(trip).filter((t) => draft.tpls.includes(t.id));
+	return bulkRides(trip, tpls, draft.from, draft.to, draft.skip);
+}
+
+function updateBulkCount(trip) {
+	const el = document.getElementById('bulk-count');
+	if (!el) return;
+	const n = bulkList(trip).length;
+	el.textContent = n
+		? `Sẽ tạo ${n} chuyến đi (ngày đã có chuyến cùng tuyến được bỏ qua). Giờ, km và tiền được random theo mẫu, sửa lại được từng dòng.`
+		: 'Không có chuyến nào để tạo trong khoảng ngày này.';
+	el.classList.toggle('warn', !n);
+}
+
+function datalists(used) {
+	const uniq = (list) => list.filter((v, i, a) => a.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i);
+	return `<datalist id="dl-means">${uniq(used.means.concat(['Taxi', 'Bus', 'Train', 'Grab', 'Uber', 'Careem']))
+		.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
+		<datalist id="dl-places">${uniq(used.places.concat(['Home', 'Airport', 'Hotel', 'Site', 'Office']))
+		.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>`;
 }
 
 // ---------- màn hình: thêm / sửa một chuyến đi ----------
@@ -302,12 +504,9 @@ function renderRideForm(trip, rideId) {
 	app.innerHTML = `
 		${bar(ride ? 'Sửa chuyến đi' : 'Thêm chuyến đi', `#/trip/${trip.id}`)}
 		<section class="page form">
-			<datalist id="dl-means">${used.means.concat(['Taxi', 'Bus', 'Train', 'Grab', 'Uber', 'Careem'])
-		.filter((v, i, a) => a.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)
-		.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
-			<datalist id="dl-places">${used.places.concat(['Home', 'Airport', 'Hotel', 'Site', 'Office'])
-		.filter((v, i, a) => a.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)
-		.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
+			${datalists(used)}
+			${templatesOf(trip).length ? `<div class="field">Điền từ tuyến mẫu (random)<div class="pills">${templatesOf(trip)
+		.map((t) => `<button class="pill" data-act="tpl-fill" data-id="${t.id}" type="button">${esc(tplName(t))}</button>`).join('')}</div></div>` : ''}
 			<div class="grid2">
 				<label class="field">Ngày<input type="date" data-field="date" value="${draft.date}"></label>
 				<label class="field">Phương tiện<input type="text" list="dl-means" data-field="means" value="${esc(draft.means)}" autocomplete="off"></label>
@@ -470,7 +669,11 @@ function setField(name, value) {
 }
 
 function refreshPurpose() {
-	if (!draft.purposeAuto) return;
+	if (!draft.purposeAuto) {
+		const p = app.querySelector('[data-field="purpose"]');
+		if (p && route()[2] === 'k') p.placeholder = autoPurpose(draft.from || 'Hotel', draft.to || 'Site');
+		return;
+	}
 	draft.purpose = autoPurpose(draft.from, draft.to);
 	setField('purpose', draft.purpose);
 }
@@ -516,6 +719,7 @@ app.addEventListener('click', async (ev) => {
 		setField('to', draft.to);
 		refreshPurpose();
 		updateRouteHint(trip, currentRideId());
+		updateTemplateHints(trip);
 		break;
 	case 'use-last': {
 		const last = db.trips.flatMap((t) => t.rides).find((r) => r.id === el.dataset.id);
@@ -534,6 +738,52 @@ app.addEventListener('click', async (ev) => {
 		el.hidden = true;
 		break;
 	case 'save-ride': saveRide(trip, currentRideId(), false); break;
+	case 'tpl-fill': {
+		const t = templatesOf(trip).find((x) => x.id === el.dataset.id);
+		const r = rideFromTemplate(t, draft.date || todayIso());
+		Object.assign(draft, toDraft(r, trip));
+		render();
+		break;
+	}
+	case 'today': {
+		const list = bulkRides(trip, templatesOf(trip), todayIso(), todayIso());
+		if (!list.length) { toast('Hôm nay đã có đủ các chuyến theo mẫu.'); break; }
+		addRides(trip, list);
+		toast(`Đã tạo ${list.length} chuyến cho hôm nay.`);
+		render();
+		break;
+	}
+	case 'bulk-create': {
+		const list = bulkList(trip);
+		if (!list.length) break;
+		trip.skipDays = [...draft.skip];
+		addRides(trip, list);
+		draft = null;
+		draftKey = '';
+		toast(`Đã tạo ${list.length} chuyến đi.`);
+		back(`#/trip/${trip.id}`);
+		break;
+	}
+	case 'save-tpl': saveTemplate(trip, route()[3] === 'new' ? null : route()[3], false); break;
+	case 'save-tpl-return': saveTemplate(trip, null, true); break;
+	case 'del-tpl':
+		if (confirm('Xóa tuyến mẫu này? Các chuyến đi đã tạo vẫn giữ nguyên.')) {
+			trip.templates = templatesOf(trip).filter((t) => t.id !== route()[3]);
+			saveDb();
+			draft = null;
+			draftKey = '';
+			back(`#/trip/${trip.id}`);
+		}
+		break;
+	case 'use-suggest': {
+		const sg = suggestedPrices(db.trips, draft.from, draft.to, draft.currency);
+		if (!sg) break;
+		if (!draft.kmText) draft.kmText = inputNum(sg.km, 1);
+		draft.priceText = inputNum(sg.pricePerKm, draft.currency === 'VND' ? 0 : 2);
+		if (sg.usdPerKm != null) draft.usdPriceText = inputNum(sg.usdPerKm, 3);
+		render();
+		break;
+	}
 	case 'save-ride-return': saveRide(trip, null, true); break;
 	case 'del-ride':
 		if (confirm('Xóa chuyến đi này?')) {
@@ -562,8 +812,11 @@ app.addEventListener('click', async (ev) => {
 
 app.addEventListener('input', (ev) => {
 	const f = ev.target.dataset.field;
-	if (!f || !draft || f === 'cur' || ev.target.tagName === 'SELECT') return;
+	if (!f || !draft || ['cur', 'skip', 'bt'].includes(f) || ev.target.tagName === 'SELECT') return;
 	draft[f] = ev.target.value;
+	const trip = currentTrip();
+	if (route()[2] === 'k') updateTemplateHints(trip);
+	if (route()[2] === 'bulk') return updateBulkCount(trip);
 	if (f === 'from' || f === 'to') {
 		refreshPurpose();
 		updateRouteHint(currentTrip(), currentRideId());
@@ -585,14 +838,22 @@ app.addEventListener('change', (ev) => {
 	if (t.dataset.field === 'currency') {
 		draft.currency = t.value;
 		document.getElementById('usd-field').hidden = t.value === 'USD';
+		updateTemplateHints(currentTrip());
 	}
 	if (t.dataset.field === 'date') draft.date = t.value;
+	if (t.dataset.field === 'skip' || t.dataset.field === 'bt') {
+		const key = t.dataset.field === 'skip' ? 'skip' : 'tpls';
+		const v = key === 'skip' ? Number(t.value) : t.value;
+		draft[key] = t.checked ? [...draft[key], v] : draft[key].filter((x) => x !== v);
+	}
+	if (route()[2] === 'bulk') updateBulkCount(currentTrip());
+	if (['start', 'finish'].includes(t.dataset.field)) draft[t.dataset.field] = t.value;
 });
 
 // Enter trong ô nhập = bấm Lưu
 app.addEventListener('keydown', (ev) => {
 	if (ev.key !== 'Enter' || ev.target.tagName !== 'INPUT') return;
-	const btn = app.querySelector('[data-act="save-ride"],[data-act="save-trip"]');
+	const btn = app.querySelector('[data-act="save-ride"],[data-act="save-trip"],[data-act="save-tpl"]');
 	if (btn) {
 		ev.preventDefault();
 		btn.click();
